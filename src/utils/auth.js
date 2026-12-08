@@ -1,5 +1,5 @@
 import bcrypt from 'bcrypt';
-import env from '../config/env.js'
+import {env} from '../config/env.js'
 import jwt from 'jsonwebtoken';
 import {AppError} from '../middleware/errorHandler.js'
 
@@ -11,16 +11,15 @@ export async function verifyPassword(plainPass,passHash){
     return bcrypt.compare(plainPass,passHash);
 }
 
-export async function signAccessToken(user) {
+export function signAccessToken(user) {
+    const expiresIn = env.auth.jwtExpiresIn || '1h';
     return jwt.sign(
         {
             sub: String(user.id),
             role: user.role
         },
         env.auth.jwtSecret,
-        {
-            expiresIn:env.auth.jwtExpiresIn,
-        }
+        {expiresIn}
     );
 }
 

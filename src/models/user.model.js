@@ -1,4 +1,14 @@
-import { Pool } from "../db/pool.js";
+import {pool}  from '../db/pool.js';
+
+const PUBLIC_USER_COLUMNS = `
+  id,
+  email,
+  full_name,
+  role,
+  status,
+  created_at,
+  updated_at
+`;
 
 export async function findUserByEmail(email) {
   const FinalEmail = email.trim().toLowerCase();
@@ -35,7 +45,7 @@ export async function findUserById(id) {
   return rows[0] || null;
 }
 
-export async function createUser({ email, fullName, passwordHash }) {
+export async function createUser({ email, fullName, passHash }) {
   const normalizedEmail = email.trim().toLowerCase();
   const { rows } = await pool.query(
     `
@@ -43,7 +53,7 @@ export async function createUser({ email, fullName, passwordHash }) {
       VALUES ($1, $2, $3, 'customer', 'active')
       RETURNING ${PUBLIC_USER_COLUMNS}
     `,
-    [normalizedEmail, fullName.trim(), passwordHash]
+    [normalizedEmail, fullName.trim(), passHash]
   );
   return rows[0];
 }

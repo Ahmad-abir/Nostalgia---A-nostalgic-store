@@ -50,7 +50,7 @@ function validateLoginInput(body) {
 
 export async function register(req,res,next) {
     try{
-        const {email,password,fullName} = validateRegisterInput(req,body || {});
+        const {email,password,fullName} = validateRegisterInput(req.body || {});
 
         const existingUser = await findUserByEmail(email);
         if(existingUser){
@@ -105,7 +105,7 @@ export async function login(req,res,next) {
 export async function getMe(req, res, next) {
     try {
         res.status(200).json({
-        user: req.user,
+            user: req.user,
         });
     } catch (err) {
         next(err);

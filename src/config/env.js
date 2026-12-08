@@ -39,9 +39,9 @@ export const env = {
     password: requireEnv('DB_PASSWORD'),
     max: dbPoolMax,
   },
-  auht:{
+  auth:{
     jwtSecret: requireEnv('JWT_SECRET'),
-    jwtExpireIn: (process.env.JWT_EXPIRES_IN || '1h').trim(),
+    jwtExpiresIn: (process.env.JWT_EXPIRES_IN || '1h').trim(),
     bcryptRounds,
   },
 };
