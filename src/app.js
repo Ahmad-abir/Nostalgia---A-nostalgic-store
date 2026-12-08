@@ -3,6 +3,8 @@ import { checkDatabaseConnection } from "./db/pool.js";
 import { errorHandler } from "./middleware/errorHandler.js";
 import { notFound } from "./middleware/notFound.js";
 import { requestLogger } from "./middleware/requestLogger.js";
+import authRoutes from '../src/routes/auth.routes.js'
+
 
 const app = express();
 
@@ -27,6 +29,7 @@ app.get('/',(req,res)=>{
     })
 })
 
+app.use('/api/auth/',authRoutes);
 
 app.use(notFound);
 app.use(errorHandler);
