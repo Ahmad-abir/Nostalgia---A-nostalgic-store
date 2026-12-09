@@ -4,7 +4,7 @@ import { errorHandler } from "./middleware/errorHandler.js";
 import { notFound } from "./middleware/notFound.js";
 import { requestLogger } from "./middleware/requestLogger.js";
 import authRoutes from '../src/routes/auth.routes.js'
-
+import userRoutes from './routes/user.routes.js';
 
 const app = express();
 
@@ -30,6 +30,8 @@ app.get('/',(req,res)=>{
 })
 
 app.use('/api/auth/',authRoutes);
+app.use('/api/users',userRoutes);
+
 
 app.use(notFound);
 app.use(errorHandler);
