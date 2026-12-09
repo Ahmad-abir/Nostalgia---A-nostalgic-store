@@ -73,3 +73,17 @@ export async function updateUserProfile(id, { fullName }) {
   );
   return rows[0] || null;
 }
+
+export async function updateUserProfileById(userId, { fullName }) {
+  const { rows } = await pool.query(
+    `UPDATE users
+     SET full_name = $2,
+         updated_at = NOW()
+     WHERE id = $1
+     RETURNING ${PUBLIC_USER_COLUMNS}`,
+    [userId, fullName.trim()]
+  );
+
+  return rows[0] || null;
+}
+
