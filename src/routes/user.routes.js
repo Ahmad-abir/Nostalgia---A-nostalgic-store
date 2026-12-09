@@ -6,7 +6,7 @@ import {
   postMyAddress,
   patchMyAddress,
   removeMyAddress,
-} from '../controllers/user.controller.js';
+} from '../controller/user.controller.js';
 
 const router = Router();
 router.use(requireAuth);
