@@ -12,6 +12,7 @@ const PRODUCT_COLUMNS = `
   story_note,
   unit_price_minor,
   currency_code,
+  stock_quantity,
   status,
   created_at,
   updated_at
@@ -102,9 +103,10 @@ export async function createProduct(product) {
        story_note,
        unit_price_minor,
        currency_code,
-       status
+       status,
+       stock_quantity
      )
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11,$12)
      RETURNING ${PRODUCT_COLUMNS}`,
     [
       product.era.trim(),
@@ -118,6 +120,7 @@ export async function createProduct(product) {
       product.unitPriceMinor,
       (product.currencyCode || 'BDT').trim().toUpperCase(),
       (product.status || 'draft').trim(),
+      (product.stock_quantity ?? product.stockQuantity ??0)
     ]
   );
 
@@ -150,7 +153,8 @@ export async function updateProductById(productId, patch) {
          unit_price_minor = $10,
          currency_code = $11,
          status = $12,
-         updated_at = NOW()
+         updated_at = NOW(),
+         stock_quantity = $13
      WHERE id = $1
      RETURNING ${PRODUCT_COLUMNS}`,
     [
@@ -170,6 +174,7 @@ export async function updateProductById(productId, patch) {
         ? patch.currencyCode.trim().toUpperCase()
         : existing.currency_code,
       patch.status !== undefined ? patch.status.trim() : existing.status,
+      patch.stock_quantity !== undefined ? patch.stock_quantity : existing.stock_quantity,
     ]
   );
 

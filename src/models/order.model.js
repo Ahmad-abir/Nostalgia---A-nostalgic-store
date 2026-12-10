@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import {pool} from '../db/pool.js';
+import { pool } from '../db/pool.js';
 
 const ORDER_COLUMNS = `
   id,
@@ -36,6 +36,28 @@ const ORDER_ITEM_COLUMNS = `
   quantity,
   line_total_minor
 `;
+
+const ALLOWED_ORDER_STATUSES = new Set([
+  'pending_payment',
+  'paid',
+  'processing',
+  'shipped',
+  'delivered',
+  'cancelled',
+  'refunded',
+]);
+
+const CANCELLABLE_STATUSES = new Set(['pending_payment', 'paid', 'processing']);
+
+const ALLOWED_STATUS_TRANSITIONS = {
+  pending_payment: new Set(['paid', 'cancelled']),
+  paid: new Set(['processing', 'cancelled', 'refunded']),
+  processing: new Set(['shipped', 'cancelled', 'refunded']),
+  shipped: new Set(['delivered', 'refunded']),
+  delivered: new Set(['refunded']),
+  cancelled: new Set(),
+  refunded: new Set(),
+};
 
 function createOrderError(status, code, message) {
   const err = new Error(message);
@@ -131,6 +153,25 @@ async function fetchOrderWithItems(client, orderId) {
   };
 }
 
+async function restoreOrderStock(client, orderId) {
+  const { rows: orderItems } = await client.query(
+    `SELECT product_id, quantity
+     FROM order_items
+     WHERE order_id = $1`,
+    [orderId]
+  );
+
+  for (const item of orderItems) {
+    await client.query(
+      `UPDATE products
+       SET stock_quantity = stock_quantity + $1,
+           updated_at = NOW()
+       WHERE id = $2`,
+      [item.quantity, item.product_id]
+    );
+  }
+}
+
 export async function checkoutUserCart(
   userId,
   { addressId = null, shippingMinor = 0, discountMinor = 0 } = {}
@@ -166,6 +207,7 @@ export async function checkoutUserCart(
          p.condition_grade,
          p.unit_price_minor,
          p.currency_code,
+         p.stock_quantity,
          p.status AS product_status
        FROM cart_items ci
        JOIN products p ON p.id = ci.product_id
@@ -185,6 +227,13 @@ export async function checkoutUserCart(
           409,
           'PRODUCT_UNAVAILABLE',
           `Product "${item.title}" is no longer available for checkout`
+        );
+      }
+      if (Number(item.quantity) > Number(item.stock_quantity)) {
+        throw createOrderError(
+          409,
+          'INSUFFICIENT_STOCK',
+          `Only ${item.stock_quantity} unit(s) of "${item.title}" available for checkout`
         );
       }
     }
@@ -250,6 +299,25 @@ export async function checkoutUserCart(
     const createdOrderId = orderInsertRes.rows[0].id;
 
     for (const item of cartItems) {
+      const stockRes = await client.query(
+        `UPDATE products
+         SET stock_quantity = stock_quantity - $1,
+             updated_at = NOW()
+         WHERE id = $2
+           AND status = 'active'
+           AND stock_quantity >= $1
+         RETURNING id`,
+        [item.quantity, item.product_id]
+      );
+
+      if (!stockRes.rows[0]) {
+        throw createOrderError(
+          409,
+          'INSUFFICIENT_STOCK',
+          `Insufficient stock for "${item.title}"`
+        );
+      }
+
       const lineTotalMinor = Number(item.unit_price_minor) * Number(item.quantity);
       await client.query(
         `INSERT INTO order_items (
@@ -325,29 +393,6 @@ export async function getOrderByIdForUser(orderId, userId, { isAdmin = false } =
   return order;
 }
 
-const ALLOWED_ORDER_STATUSES = new Set([
-  'pending_payment',
-  'paid',
-  'processing',
-  'shipped',
-  'delivered',
-  'cancelled',
-  'refunded',
-]);
-
-
-const CANCELLABLE_STATUSES = new Set(['pending_payment', 'paid', 'processing']);
-
-const ALLOWED_STATUS_TRANSITIONS = {
-  pending_payment: new Set(['paid', 'cancelled']),
-  paid: new Set(['processing', 'cancelled', 'refunded']),
-  processing: new Set(['shipped', 'cancelled', 'refunded']),
-  shipped: new Set(['delivered', 'refunded']),
-  delivered: new Set(['refunded']),
-  cancelled: new Set(),
-  refunded: new Set(),
-};
-
 export async function cancelOrderForUser(orderId, userId, { isAdmin = false } = {}) {
   const client = await pool.connect();
 
@@ -384,6 +429,8 @@ export async function cancelOrderForUser(orderId, userId, { isAdmin = false } = 
         `Orders in "${existing.status}" status cannot be cancelled`
       );
     }
+
+    await restoreOrderStock(client, orderId);
 
     await client.query(
       `UPDATE orders
@@ -441,6 +488,10 @@ export async function updateOrderStatusById(orderId, nextStatus) {
         'INVALID_STATUS_TRANSITION',
         `Cannot transition order from "${existing.status}" to "${nextStatus}"`
       );
+    }
+
+    if (nextStatus === 'cancelled' || nextStatus === 'refunded') {
+      await restoreOrderStock(client, orderId);
     }
 
     await client.query(

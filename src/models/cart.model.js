@@ -1,4 +1,11 @@
-import {pool} from '../db/pool.js';
+import { pool } from '../db/pool.js';
+
+function createCartError(status, code, message) {
+  const err = new Error(message);
+  err.status = status;
+  err.code = code;
+  return err;
+}
 
 async function findOrCreateActiveCart(client, userId) {
   const existing = await client.query(
@@ -39,6 +46,7 @@ async function buildCartResponse(client, cart) {
        p.condition_grade,
        p.unit_price_minor,
        p.currency_code,
+       p.stock_quantity,
        p.status AS product_status,
        (ci.quantity * p.unit_price_minor)::bigint AS line_total_minor
      FROM cart_items ci
@@ -90,24 +98,19 @@ export async function addItemToUserCart(userId, productId, quantityToAdd = 1) {
   try {
     await client.query('BEGIN');
 
-    // Verify product exists and is active
     const productRes = await client.query(
-      `SELECT id, status
+      `SELECT id, title, status, stock_quantity
        FROM products
        WHERE id = $1`,
       [productId]
     );
     const product = productRes.rows[0];
     if (!product || product.status !== 'active') {
-      const err = new Error('Product is not available');
-      err.status = 404;
-      err.code = 'PRODUCT_UNAVAILABLE';
-      throw err;
+      throw createCartError(404, 'PRODUCT_UNAVAILABLE', 'Product is not available');
     }
 
     const cart = await findOrCreateActiveCart(client, userId);
 
-    // Check if product is already in this cart
     const existingItemRes = await client.query(
       `SELECT id, quantity
        FROM cart_items
@@ -115,13 +118,24 @@ export async function addItemToUserCart(userId, productId, quantityToAdd = 1) {
       [cart.id, productId]
     );
 
+    const currentQty = existingItemRes.rows[0]?.quantity || 0;
+    const nextQty = currentQty + quantityToAdd;
+
+    if (nextQty > Number(product.stock_quantity)) {
+      throw createCartError(
+        409,
+        'INSUFFICIENT_STOCK',
+        `Only ${product.stock_quantity} unit(s) of "${product.title}" available in stock`
+      );
+    }
+
     if (existingItemRes.rows[0]) {
       await client.query(
         `UPDATE cart_items
-         SET quantity = quantity + $2,
+         SET quantity = $2,
              updated_at = NOW()
          WHERE id = $1`,
-        [existingItemRes.rows[0].id, quantityToAdd]
+        [existingItemRes.rows[0].id, nextQty]
       );
     } else {
       await client.query(
@@ -158,12 +172,28 @@ export async function updateCartItemQuantityForUser(userId, productId, quantity)
         [cart.id, productId]
       );
       if (!delRes.rows[0]) {
-        const err = new Error('Cart item not found');
-        err.status = 404;
-        err.code = 'CART_ITEM_NOT_FOUND';
-        throw err;
+        throw createCartError(404, 'CART_ITEM_NOT_FOUND', 'Cart item not found');
       }
     } else {
+      const productRes = await client.query(
+        `SELECT id, title, status, stock_quantity
+         FROM products
+         WHERE id = $1`,
+        [productId]
+      );
+      const product = productRes.rows[0];
+      if (!product || product.status !== 'active') {
+        throw createCartError(404, 'PRODUCT_UNAVAILABLE', 'Product is not available');
+      }
+
+      if (quantity > Number(product.stock_quantity)) {
+        throw createCartError(
+          409,
+          'INSUFFICIENT_STOCK',
+          `Only ${product.stock_quantity} unit(s) of "${product.title}" available in stock`
+        );
+      }
+
       const updRes = await client.query(
         `UPDATE cart_items
          SET quantity = $3,
@@ -173,10 +203,7 @@ export async function updateCartItemQuantityForUser(userId, productId, quantity)
         [cart.id, productId, quantity]
       );
       if (!updRes.rows[0]) {
-        const err = new Error('Cart item not found');
-        err.status = 404;
-        err.code = 'CART_ITEM_NOT_FOUND';
-        throw err;
+        throw createCartError(404, 'CART_ITEM_NOT_FOUND', 'Cart item not found');
       }
     }
 

@@ -49,7 +49,11 @@ function validateCreateProduct(body = {}) {
   const rawPrice = body.unit_price_minor ?? body.unitPriceMinor;
   const currencyCode = body.currency_code ?? body.currencyCode ?? 'BDT';
   const status = body.status ?? 'draft';
+  const rawStock = body.stock_quantity ?? body.stockQuantity ?? 0;
 
+  if (!Number.isInteger(rawStock) || rawStock < 0) {
+    throw createHttpError(400, 'VALIDATION_ERROR', 'stock_quantity must be a non-negative integer');
+  }
   if (typeof era !== 'string' || !era.trim()) {
     throw createHttpError(400, 'VALIDATION_ERROR', 'era is required');
   }
@@ -102,6 +106,7 @@ function validateCreateProduct(body = {}) {
     storyNote,
     unitPriceMinor,
     currencyCode,
+    stock_quantity: rawStock,
     status,
   };
 }
@@ -195,6 +200,14 @@ function validatePatchProduct(body = {}) {
     patch.status = body.status;
   }
 
+  if (body.stock_quantity !== undefined || body.stockQuantity !== undefined) {
+    const val = body.stock_quantity ?? body.stockQuantity;
+    if (!Number.isInteger(val) || val < 0) {
+      throw createHttpError(400, 'VALIDATION_ERROR', 'stock_quantity must be a non-negative integer');
+    }
+    patch.stock_quantity = val;
+  }
+  
   if (Object.keys(patch).length === 0) {
     throw createHttpError(400, 'VALIDATION_ERROR', 'At least one product field must be provided');
   }
