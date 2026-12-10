@@ -332,17 +332,20 @@ const ALLOWED_ORDER_STATUSES = new Set([
   'shipped',
   'delivered',
   'cancelled',
+  'refunded',
 ]);
+
 
 const CANCELLABLE_STATUSES = new Set(['pending_payment', 'paid', 'processing']);
 
 const ALLOWED_STATUS_TRANSITIONS = {
   pending_payment: new Set(['paid', 'cancelled']),
-  paid: new Set(['processing', 'cancelled']),
-  processing: new Set(['shipped', 'cancelled']),
-  shipped: new Set(['delivered']),
-  delivered: new Set(),
+  paid: new Set(['processing', 'cancelled', 'refunded']),
+  processing: new Set(['shipped', 'cancelled', 'refunded']),
+  shipped: new Set(['delivered', 'refunded']),
+  delivered: new Set(['refunded']),
   cancelled: new Set(),
+  refunded: new Set(),
 };
 
 export async function cancelOrderForUser(orderId, userId, { isAdmin = false } = {}) {
