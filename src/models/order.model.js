@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import pool from '../config/db.js';
+import {pool} from '../db/pool.js';
 
 const ORDER_COLUMNS = `
   id,
@@ -323,4 +323,138 @@ export async function getOrderByIdForUser(orderId, userId, { isAdmin = false } =
   }
 
   return order;
+}
+
+const ALLOWED_ORDER_STATUSES = new Set([
+  'pending_payment',
+  'paid',
+  'processing',
+  'shipped',
+  'delivered',
+  'cancelled',
+]);
+
+const CANCELLABLE_STATUSES = new Set(['pending_payment', 'paid', 'processing']);
+
+const ALLOWED_STATUS_TRANSITIONS = {
+  pending_payment: new Set(['paid', 'cancelled']),
+  paid: new Set(['processing', 'cancelled']),
+  processing: new Set(['shipped', 'cancelled']),
+  shipped: new Set(['delivered']),
+  delivered: new Set(),
+  cancelled: new Set(),
+};
+
+export async function cancelOrderForUser(orderId, userId, { isAdmin = false } = {}) {
+  const client = await pool.connect();
+
+  try {
+    await client.query('BEGIN');
+
+    const orderRes = await client.query(
+      `SELECT id, user_id, status
+       FROM orders
+       WHERE id = $1
+       FOR UPDATE`,
+      [orderId]
+    );
+
+    const existing = orderRes.rows[0];
+    if (!existing) {
+      await client.query('ROLLBACK');
+      return null;
+    }
+
+    if (!isAdmin && String(existing.user_id) !== String(userId)) {
+      await client.query('ROLLBACK');
+      return null;
+    }
+
+    if (existing.status === 'cancelled') {
+      throw createOrderError(409, 'ORDER_ALREADY_CANCELLED', 'Order is already cancelled');
+    }
+
+    if (!CANCELLABLE_STATUSES.has(existing.status)) {
+      throw createOrderError(
+        409,
+        'ORDER_NOT_CANCELLABLE',
+        `Orders in "${existing.status}" status cannot be cancelled`
+      );
+    }
+
+    await client.query(
+      `UPDATE orders
+       SET status = 'cancelled',
+           updated_at = NOW()
+       WHERE id = $1`,
+      [orderId]
+    );
+
+    const updatedOrder = await fetchOrderWithItems(client, orderId);
+    await client.query('COMMIT');
+    return updatedOrder;
+  } catch (err) {
+    await client.query('ROLLBACK');
+    throw err;
+  } finally {
+    client.release();
+  }
+}
+
+export async function updateOrderStatusById(orderId, nextStatus) {
+  if (!ALLOWED_ORDER_STATUSES.has(nextStatus)) {
+    throw createOrderError(400, 'INVALID_ORDER_STATUS', `Unsupported order status "${nextStatus}"`);
+  }
+
+  const client = await pool.connect();
+
+  try {
+    await client.query('BEGIN');
+
+    const orderRes = await client.query(
+      `SELECT id, status
+       FROM orders
+       WHERE id = $1
+       FOR UPDATE`,
+      [orderId]
+    );
+
+    const existing = orderRes.rows[0];
+    if (!existing) {
+      await client.query('ROLLBACK');
+      return null;
+    }
+
+    if (existing.status === nextStatus) {
+      const sameOrder = await fetchOrderWithItems(client, orderId);
+      await client.query('COMMIT');
+      return sameOrder;
+    }
+
+    const allowedNext = ALLOWED_STATUS_TRANSITIONS[existing.status] || new Set();
+    if (!allowedNext.has(nextStatus)) {
+      throw createOrderError(
+        409,
+        'INVALID_STATUS_TRANSITION',
+        `Cannot transition order from "${existing.status}" to "${nextStatus}"`
+      );
+    }
+
+    await client.query(
+      `UPDATE orders
+       SET status = $2,
+           updated_at = NOW()
+       WHERE id = $1`,
+      [orderId, nextStatus]
+    );
+
+    const updatedOrder = await fetchOrderWithItems(client, orderId);
+    await client.query('COMMIT');
+    return updatedOrder;
+  } catch (err) {
+    await client.query('ROLLBACK');
+    throw err;
+  } finally {
+    client.release();
+  }
 }
