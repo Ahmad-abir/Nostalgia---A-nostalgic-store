@@ -1,0 +1,326 @@
+import crypto from 'node:crypto';
+import pool from '../config/db.js';
+
+const ORDER_COLUMNS = `
+  id,
+  user_id,
+  order_number,
+  status,
+  currency_code,
+  subtotal_minor,
+  shipping_minor,
+  discount_minor,
+  total_minor,
+  ship_recipient_name,
+  ship_phone,
+  ship_line1,
+  ship_line2,
+  ship_city,
+  ship_state_or_region,
+  ship_postal_code,
+  ship_country_code,
+  placed_at,
+  updated_at
+`;
+
+const ORDER_ITEM_COLUMNS = `
+  id,
+  order_id,
+  product_id,
+  product_sku,
+  product_title,
+  era,
+  origin,
+  condition_grade,
+  unit_price_minor,
+  quantity,
+  line_total_minor
+`;
+
+function createOrderError(status, code, message) {
+  const err = new Error(message);
+  err.status = status;
+  err.code = code;
+  return err;
+}
+
+function generateOrderNumber() {
+  const datePart = new Date().toISOString().slice(0, 10).replaceAll('-', '');
+  const randomPart = crypto.randomBytes(3).toString('hex').toUpperCase();
+  return `NST-${datePart}-${randomPart}`;
+}
+
+async function resolveShippingAddress(client, userId, addressId) {
+  if (addressId !== undefined && addressId !== null) {
+    const { rows } = await client.query(
+      `SELECT
+         id,
+         recipient_name,
+         phone,
+         line1,
+         line2,
+         city,
+         state_or_region,
+         postal_code,
+         country_code
+       FROM addresses
+       WHERE id = $1 AND user_id = $2
+       LIMIT 1`,
+      [addressId, userId]
+    );
+
+    if (!rows[0]) {
+      throw createOrderError(404, 'ADDRESS_NOT_FOUND', 'Shipping address not found');
+    }
+    return rows[0];
+  }
+
+  const { rows } = await client.query(
+    `SELECT
+       id,
+       recipient_name,
+       phone,
+       line1,
+       line2,
+       city,
+       state_or_region,
+       postal_code,
+       country_code
+     FROM addresses
+     WHERE user_id = $1
+     ORDER BY is_default DESC, id DESC
+     LIMIT 1`,
+    [userId]
+  );
+
+  if (!rows[0]) {
+    throw createOrderError(
+      400,
+      'SHIPPING_ADDRESS_REQUIRED',
+      'No saved shipping address found; provide address_id or add an address first'
+    );
+  }
+
+  return rows[0];
+}
+
+async function fetchOrderWithItems(client, orderId) {
+  const orderRes = await client.query(
+    `SELECT ${ORDER_COLUMNS}
+     FROM orders
+     WHERE id = $1`,
+    [orderId]
+  );
+
+  const order = orderRes.rows[0];
+  if (!order) {
+    return null;
+  }
+
+  const itemsRes = await client.query(
+    `SELECT ${ORDER_ITEM_COLUMNS}
+     FROM order_items
+     WHERE order_id = $1
+     ORDER BY id ASC`,
+    [orderId]
+  );
+
+  return {
+    ...order,
+    items: itemsRes.rows,
+  };
+}
+
+export async function checkoutUserCart(
+  userId,
+  { addressId = null, shippingMinor = 0, discountMinor = 0 } = {}
+) {
+  const client = await pool.connect();
+
+  try {
+    await client.query('BEGIN');
+
+    const cartRes = await client.query(
+      `SELECT id
+       FROM carts
+       WHERE user_id = $1 AND status = 'active'
+       ORDER BY id DESC
+       LIMIT 1`,
+      [userId]
+    );
+
+    const activeCart = cartRes.rows[0];
+    if (!activeCart) {
+      throw createOrderError(400, 'EMPTY_CART', 'Your cart is empty');
+    }
+
+    const itemsRes = await client.query(
+      `SELECT
+         ci.id AS cart_item_id,
+         ci.product_id,
+         ci.quantity,
+         p.sku,
+         p.title,
+         p.era,
+         p.origin,
+         p.condition_grade,
+         p.unit_price_minor,
+         p.currency_code,
+         p.status AS product_status
+       FROM cart_items ci
+       JOIN products p ON p.id = ci.product_id
+       WHERE ci.cart_id = $1
+       ORDER BY ci.id ASC`,
+      [activeCart.id]
+    );
+
+    const cartItems = itemsRes.rows;
+    if (cartItems.length === 0) {
+      throw createOrderError(400, 'EMPTY_CART', 'Your cart is empty');
+    }
+
+    for (const item of cartItems) {
+      if (item.product_status !== 'active') {
+        throw createOrderError(
+          409,
+          'PRODUCT_UNAVAILABLE',
+          `Product "${item.title}" is no longer available for checkout`
+        );
+      }
+    }
+
+    const address = await resolveShippingAddress(client, userId, addressId);
+
+    const subtotalMinor = cartItems.reduce(
+      (sum, item) => sum + Number(item.unit_price_minor) * Number(item.quantity),
+      0
+    );
+
+    const totalMinor = subtotalMinor + Number(shippingMinor) - Number(discountMinor);
+    if (totalMinor < 0) {
+      throw createOrderError(400, 'INVALID_TOTAL', 'Order total cannot be negative');
+    }
+
+    const currencyCode = (cartItems[0].currency_code || 'BDT').trim().toUpperCase();
+    const orderNumber = generateOrderNumber();
+
+    const orderInsertRes = await client.query(
+      `INSERT INTO orders (
+         user_id,
+         order_number,
+         status,
+         currency_code,
+         subtotal_minor,
+         shipping_minor,
+         discount_minor,
+         total_minor,
+         ship_recipient_name,
+         ship_phone,
+         ship_line1,
+         ship_line2,
+         ship_city,
+         ship_state_or_region,
+         ship_postal_code,
+         ship_country_code
+       )
+       VALUES (
+         $1, $2, 'pending_payment', $3, $4, $5, $6, $7,
+         $8, $9, $10, $11, $12, $13, $14, $15
+       )
+       RETURNING id`,
+      [
+        userId,
+        orderNumber,
+        currencyCode,
+        subtotalMinor,
+        shippingMinor,
+        discountMinor,
+        totalMinor,
+        address.recipient_name,
+        address.phone,
+        address.line1,
+        address.line2,
+        address.city,
+        address.state_or_region,
+        address.postal_code,
+        address.country_code,
+      ]
+    );
+
+    const createdOrderId = orderInsertRes.rows[0].id;
+
+    for (const item of cartItems) {
+      const lineTotalMinor = Number(item.unit_price_minor) * Number(item.quantity);
+      await client.query(
+        `INSERT INTO order_items (
+           order_id,
+           product_id,
+           product_sku,
+           product_title,
+           era,
+           origin,
+           condition_grade,
+           unit_price_minor,
+           quantity,
+           line_total_minor
+         )
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
+        [
+          createdOrderId,
+          item.product_id,
+          item.sku,
+          item.title,
+          item.era,
+          item.origin,
+          item.condition_grade,
+          item.unit_price_minor,
+          item.quantity,
+          lineTotalMinor,
+        ]
+      );
+    }
+
+    await client.query(`DELETE FROM cart_items WHERE cart_id = $1`, [activeCart.id]);
+    await client.query(
+      `UPDATE carts
+       SET status = 'converted',
+           updated_at = NOW()
+       WHERE id = $1`,
+      [activeCart.id]
+    );
+
+    const fullOrder = await fetchOrderWithItems(client, createdOrderId);
+    await client.query('COMMIT');
+    return fullOrder;
+  } catch (err) {
+    await client.query('ROLLBACK');
+    throw err;
+  } finally {
+    client.release();
+  }
+}
+
+export async function listOrdersForUser(userId) {
+  const { rows } = await pool.query(
+    `SELECT ${ORDER_COLUMNS}
+     FROM orders
+     WHERE user_id = $1
+     ORDER BY placed_at DESC, id DESC`,
+    [userId]
+  );
+
+  return rows;
+}
+
+export async function getOrderByIdForUser(orderId, userId, { isAdmin = false } = {}) {
+  const order = await fetchOrderWithItems(pool, orderId);
+  if (!order) {
+    return null;
+  }
+
+  if (!isAdmin && String(order.user_id) !== String(userId)) {
+    return null;
+  }
+
+  return order;
+}
