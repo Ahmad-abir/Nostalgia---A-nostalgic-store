@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { requireAuth } from '../middleware/auth.middleware.js';
+import { requireAuth,requireRole } from '../middleware/auth.middleware.js';
 import {
   postCheckout,
   getOrders,
