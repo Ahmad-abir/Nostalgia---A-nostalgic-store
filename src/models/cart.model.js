@@ -1,4 +1,4 @@
-import pool from '../db/pool.js';
+import {pool} from '../db/pool.js';
 
 async function findOrCreateActiveCart(client, userId) {
   const existing = await client.query(
